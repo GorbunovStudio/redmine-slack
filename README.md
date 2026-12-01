@@ -198,10 +198,17 @@ Permanent errors are dropped with a safe code. Successful member lookups and DM
 channels are cached for 24 hours; a cold cache after a restart performs lookups
 again, and an email change can reuse a cached member until expiry.
 
+A comment notification shows the issue link and "commented:" as message text and
+the note in a message attachment, which Slack collapses behind "Show more". Slack
+stops showing attachment text after about 8,100 characters, so notes over 7,500
+characters are cut between paragraphs and end with a link to the full comment in
+Redmine.
+
 Comment notifications include image attachments added in the same journal and
-existing issue images referenced inline. Image markup is stripped only from the
-Slack copy; missing images are skipped at delivery, and retries can duplicate
-the resulting message.
+existing issue images referenced inline. The images are posted as a reply in the
+comment message's thread. Image markup is stripped only from the Slack copy;
+missing images are skipped at delivery. A failure while sharing the images
+retries the whole delivery and can duplicate the comment message.
 
 Database backups include this setting. Keep it off on local and maintenance
 copies. To disable it from the upgraded Redmine root:

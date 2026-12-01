@@ -21,10 +21,10 @@ The plugin SHALL replace the Slack URL control with an always-empty bot-token se
 - **AND** an installation without a token displays Not configured with an empty input
 
 ### Requirement: Customized JSON Web API posts
-Except for comments with deliverable images, the plugin SHALL post to `chat.postMessage` using JSON and a Bearer bot token. It MUST preserve composed text, attachments, username, configured icon, and event-specific icon precedence for channel and DM messages, omit `link_names`, send `unfurl_links: false` and `unfurl_media: false` so Slack shows no link previews, and treat JSON boolean `ok: true`, not the HTTP status alone, as success.
+The plugin SHALL post every message to `chat.postMessage` using JSON and a Bearer bot token. It MUST preserve composed text, attachments, username, configured icon, and event-specific icon precedence for channel and DM messages, omit `link_names`, send `unfurl_links: false` and `unfurl_media: false` so Slack shows no link previews, and treat JSON boolean `ok: true`, not the HTTP status alone, as success.
 
 #### Scenario: Customized post succeeds
-- **WHEN** a delivery job sends a composed channel or DM message without deliverable comment images and Slack returns a successful response with `ok: true`
+- **WHEN** a delivery job sends a composed channel or DM message and Slack returns a successful response with `ok: true`
 - **THEN** the destination is its conversation ID and attachments are a JSON array, not a webhook form payload
 - **AND** username and icon customization are retained, with the event emoji overriding the configured icon as before
 - **AND** the token occurs only in the Authorization header, never job arguments or URLs
@@ -140,16 +140,6 @@ The README SHALL document the required app scopes, Messages Tab, private-channel
 
 Source for the inbound additions: [approved requirements](/home/andre/projects/redmine/tickets/slack-comment-import/requirements.md), ingress and rollout decisions; existing outbound setup remains governed by the main capability.
 
-### Requirement: Comment images share the rendered comment message
-A comment with deliverable images SHALL use Slack external upload and combined completion with `channel_id`, uploaded file IDs, rendered text as `initial_comment`, and username/icon customization. The message SHALL contain the comment and images together, without a separate text post or link previews. Completion `ok: true` SHALL mean success. Unsupported `unfurl_*` parameters MUST NOT be sent to completion.
-
-#### Scenario: Upload images with customized comment text
-- **WHEN** a comment job has deliverable images
-- **THEN** each image obtains an upload URL with form-encoded `filename` and byte `length`, then sends raw file bytes to that URL
-- **AND** a combined JSON `files.completeUploadExternal` call shares all uploaded IDs in the resolved conversation with the rendered comment, username, and selected `icon_url` or `icon_emoji`
-- **AND** authenticated Slack API calls use the Bearer token but the raw upload request does not carry that token
-- **AND** the comment retains its issue link, quotation, and resolved mentions, with no separate `chat.postMessage` call
-
 ### Requirement: Attachment bytes are resolved only during delivery
 Queued comment images SHALL be represented only by attachment IDs, not bytes, paths, URLs, or upload state. Every delivery attempt SHALL recheck those attachments and skip images that are gone, unreadable, or no longer classified as images. If none remain, delivery SHALL use the existing text post. The plugin MUST NOT impose a fixed upload count or size cap.
 
@@ -167,7 +157,7 @@ Queued comment images SHALL be represented only by attachment IDs, not bytes, pa
 - **THEN** the existing customized `chat.postMessage` path sends the already-composed text without attempting image upload
 
 ### Requirement: Upload stages reuse existing delivery failure policy
-Upload URL acquisition, raw upload, and completion SHALL use the existing rate-limit and failure classification. Every retry SHALL restart the entire upload sequence without persisted upload state. API failures MUST NOT trigger a text-only substitute. The existing "Permanent failures do not leak secrets" requirement SHALL also apply to upload requests.
+Upload URL acquisition, raw upload, and completion SHALL use the existing rate-limit and failure classification. Every retry SHALL restart the entire delivery, including the comment message, without persisted upload state. The existing "Permanent failures do not leak secrets" requirement SHALL also apply to upload requests.
 
 #### Scenario: Rate limit at any upload stage
 - **WHEN** any upload stage returns a rate limit with a usable `Retry-After`
@@ -175,11 +165,24 @@ Upload URL acquisition, raw upload, and completion SHALL use the existing rate-l
 - **AND** the next execution restarts URL acquisition for all still-deliverable images
 
 #### Scenario: API failures use the existing classification without text substitution
-- **WHEN** an upload API stage fails
+- **WHEN** URL acquisition or raw upload fails
 - **THEN** transient failures, including unusable rate-limit headers, follow the existing bounded retry policy and permanent failures drop under the existing classification
-- **AND** no text-only substitute is posted
+- **AND** no comment message has been posted by that attempt
+
+#### Scenario: Failure while sharing the images
+- **WHEN** completion fails after the comment message was posted
+- **THEN** the existing classification applies, and a retry posts the comment message again
 
 #### Scenario: Raw upload is judged by HTTP status only
 - **WHEN** the raw upload endpoint responds or its transport fails
 - **THEN** a successful HTTP status is accepted even with a non-JSON body, without requiring a Slack API envelope
 - **AND** after existing rate-limit handling, server-error HTTP statuses and transport failures are transient and other unsuccessful HTTP statuses drop
+
+### Requirement: Comment images are a thread reply to the comment message
+A comment with deliverable images SHALL upload them before posting, post the comment message through `chat.postMessage`, then complete the upload with `channel_id`, the posted message `ts` as `thread_ts`, the uploaded file IDs, and username/icon customization, without `initial_comment`. Completion `ok: true` SHALL mean success.
+
+#### Scenario: Upload images under the comment
+- **WHEN** a comment job has deliverable images
+- **THEN** each image obtains an upload URL with form-encoded `filename` and byte `length`, then sends raw file bytes to that URL, before the comment message is posted
+- **AND** one `files.completeUploadExternal` call shares all uploaded IDs in the comment message's thread with username and the selected `icon_url` or `icon_emoji`
+- **AND** authenticated Slack API calls use the Bearer token but the raw upload request does not carry that token

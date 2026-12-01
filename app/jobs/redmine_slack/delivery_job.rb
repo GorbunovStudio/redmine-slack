@@ -39,6 +39,8 @@ module RedmineSlack
       %w[attachments username icon_url icon_emoji].each do |key|
         payload[key] = envelope[key] if envelope.key?(key)
       end
+      body = ::RedmineSlack::MessageTemplate.render(envelope['body_parts'], resolver)
+      payload['attachments'] = Array(payload['attachments']) + [{'text' => body, 'mrkdwn_in' => ['text']}] if body.present?
       files = []
       Array(envelope['image_attachment_ids']).each do |id|
         attachment = Attachment.find_by(id: id)
@@ -53,13 +55,11 @@ module RedmineSlack
         bytes = nil
         files << {id: upload.fetch('file_id')}
       end
-      if files.empty?
-        client.post_message(payload)
-      else
-        completion = {files: files, channel_id: channel, initial_comment: payload['text']}
-        %w[username icon_url icon_emoji].each { |key| completion[key] = payload[key] if payload.key?(key) }
-        client.complete_upload(completion)
-      end
+      message = client.post_message(payload)
+      return if files.empty?
+      completion = {files: files, channel_id: channel, thread_ts: message.fetch('ts')}
+      %w[username icon_url icon_emoji].each { |key| completion[key] = payload[key] if payload.key?(key) }
+      client.complete_upload(completion)
     end
   end
 end
