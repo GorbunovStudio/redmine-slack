@@ -200,8 +200,8 @@ again, and an email change can reuse a cached member until expiry.
 
 A comment notification shows the issue link and "commented:" as message text and
 the note in a message attachment, which Slack collapses behind "Show more". Slack
-stops showing attachment text after about 8,100 characters, so notes over 7,500
-characters are cut between paragraphs and end with a link to the full comment in
+stops showing attachment text after about 8,100 characters, counted after `&`,
+`<` and `>` are escaped, so notes over 7,500 escaped characters are cut between paragraphs and end with a link to the full comment in
 Redmine.
 
 Comment notifications include image attachments added in the same journal and

@@ -1703,6 +1703,32 @@ class SlackWorkflowBehaviorSmokeTest < SlackWorkflowSmokeTest
     refute_includes body.grep(String).join, 'Full comment in Redmine'
   end
 
+  def test_comment_limit_counts_escaped_text
+    paragraph = 'if (a < b && c) x; ' * 70
+    notes = ([paragraph] * 4).join("\n\n")
+    assert_operator notes.length, :<, SlackListener::COMMENT_BODY_LIMIT
+    journal = @issue.init_journal(@user, notes)
+    journal.id = 4321
+    _header, _channel, _ids, body = @listener.send(:prepare_comment_message, @issue, journal, '#fixture-main')
+    excerpt, link = body.grep(String).join.split("\n\n<", 2)
+    assert_operator excerpt.length, :<=, SlackListener::COMMENT_BODY_LIMIT
+    assert_includes link, 'Full comment in Redmine'
+  end
+
+  def test_long_comment_keeps_notifications_and_closes_inline_fences
+    paragraph = 'word ' * 299 + 'end'
+    @issue.assigned_to = @executor
+    executor = @executor
+    @listener.define_singleton_method(:get_executor) { |_issue| executor }
+    journal = @issue.init_journal(@user, "Example: ```\n" + ([paragraph] * 6).join("\n\n") + "\n``` @#{@executor.login}")
+    journal.id = 4321
+    header, _channel, _ids, body = @listener.send(:prepare_comment_message, @issue, journal, '#fixture-main')
+    assert_includes header, RedmineSlack::MessageTemplate.mention(@executor), 'a mention cut from the body moves to the header'
+    refute_includes body, RedmineSlack::MessageTemplate.mention(@executor)
+    excerpt = body.grep(String).join.split("\n\n<", 2).first
+    assert excerpt.end_with?("end\n```"), 'a fence opened mid-line is closed after the cut'
+  end
+
   def test_journal_attachment_additions_exclude_removals
     now = Time.current
     attachments = %w[added.png removed.png document.pdf].map do |name|
