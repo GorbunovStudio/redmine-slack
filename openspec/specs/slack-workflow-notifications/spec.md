@@ -134,17 +134,26 @@ Private notes, originally blank notes, and comments suppressed by `[silent-updat
 - **THEN** a comment job is still produced with the normal issue link, comment header, and selected image IDs
 
 ### Requirement: Comment bodies are collapsible and bounded
-A comment notification SHALL carry the issue link, automatic mentions and the "commented:" header as message text, and the Slack copy of the note as one message attachment formatted with mrkdwn. A note longer than 7,500 characters SHALL be cut at the last paragraph, line or word boundary in its second half, close an open code fence, and end with a link to the journal in Redmine.
+A comment notification SHALL carry the issue link, automatic mentions and "commented:" as message text, and the note as one mrkdwn attachment. A note over 7,500 characters after escaping SHALL be cut at a boundary in the escaped second half of its fitting prefix, close an open code fence, and end with a link to the journal. Automatic mentions SHALL be decided against the text that is sent.
 
 #### Scenario: Ordinary comment
-- **WHEN** an eligible comment of at most 7,500 characters is delivered
+- **WHEN** an eligible comment of at most 7,500 escaped characters is delivered
 - **THEN** the message text holds the issue link, automatic mentions and "commented:", without the note
 - **AND** a single attachment holds the whole note with its rendered mentions and escaped literal controls
 
 #### Scenario: Long comment
-- **WHEN** an eligible note is longer than 7,500 characters
-- **THEN** the attachment holds a prefix of the note ending at a boundary, followed by a "Full comment in Redmine →" link to `/issues/<id>#change-<journal id>`
-- **AND** a code fence left open by the cut is closed before the link
+- **WHEN** an eligible note is longer than 7,500 characters after escaping `&`, `<` and `>`
+- **THEN** the attachment holds a prefix of the note of at most 7,500 escaped characters ending at a boundary, followed by a "Full comment in Redmine →" link to `/issues/<id>#change-<journal id>`
+- **AND** a code fence left open by the cut, including one opened mid-line, is closed before the link
+
+#### Scenario: Mention removed by the cut
+- **WHEN** the assignee or executor is mentioned only in the part of a long note that was cut
+- **THEN** the header mentions them as it does for a comment that does not mention them
+- **AND** support-channel routing still considers every mention in the full note
+
+#### Scenario: Cut without a boundary inside a mention
+- **WHEN** no paragraph, line or word boundary lies in the second half and the character limit falls inside an `@login` mention
+- **THEN** the cut moves to before that mention, so no partial login is mentioned
 
 #### Scenario: Note empty after image markup removal
 - **WHEN** an image-only note leaves no text for Slack
