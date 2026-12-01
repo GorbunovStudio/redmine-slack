@@ -1713,6 +1713,9 @@ class SlackWorkflowBehaviorSmokeTest < SlackWorkflowSmokeTest
     excerpt, link = body.grep(String).join.split("\n\n<", 2)
     assert_operator excerpt.length, :<=, SlackListener::COMMENT_BODY_LIMIT
     assert_includes link, 'Full comment in Redmine'
+    journal.notes = '&' * 1_000 + "\n\n" + 'x' * 3_000
+    _header, _channel, _ids, body = @listener.send(:prepare_comment_message, @issue, journal, '#fixture-main')
+    assert_equal '&amp;' * 1_000, body.grep(String).join.split("\n\n<", 2).first, 'the boundary in the escaped second half is used'
   end
 
   def test_long_comment_keeps_notifications_and_closes_inline_fences

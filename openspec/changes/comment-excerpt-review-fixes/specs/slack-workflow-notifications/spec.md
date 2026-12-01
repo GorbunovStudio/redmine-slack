@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Comment bodies are collapsible and bounded
-A comment notification SHALL carry the issue link, automatic mentions and the "commented:" header as message text, and the Slack copy of the note as one message attachment formatted with mrkdwn. A note longer than 7,500 characters after Slack escaping SHALL be cut at the last paragraph, line or word boundary in the second half of its fitting prefix, close an open code fence, and end with a link to the journal in Redmine. Automatic header mentions SHALL be decided against the text that is sent.
+A comment notification SHALL carry the issue link, automatic mentions and the "commented:" header as message text, and the Slack copy of the note as one message attachment formatted with mrkdwn. A note longer than 7,500 characters after Slack escaping SHALL be cut at the last paragraph, line or word boundary in the second half of its fitting prefix, both measured after escaping, close an open code fence, and end with a link to the journal in Redmine. Automatic header mentions SHALL be decided against the text that is sent.
 
 #### Scenario: Ordinary comment
 - **WHEN** an eligible comment of at most 7,500 escaped characters is delivered

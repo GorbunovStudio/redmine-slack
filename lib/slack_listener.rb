@@ -651,7 +651,8 @@ private
     def comment_excerpt(notes)
         escaped = 0
         head = notes.each_char.take_while { |char| (escaped += escape(char).length) <= COMMENT_BODY_LIMIT }.join
-        cut = ["\n\n", "\n", " "].map { |separator| head.rindex(separator) }.find { |index| index && index > head.length / 2 }
+        escaped_head_length = escape(head).length
+        cut = ["\n\n", "\n", " "].map { |separator| head.rindex(separator) }.find { |index| index && escape(head[0, index]).length > escaped_head_length / 2 }
         excerpt = head[0, cut || head.length].rstrip
         excerpt += "\n```" if excerpt.scan('```').length.odd?
         excerpt
