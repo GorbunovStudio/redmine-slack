@@ -25,7 +25,7 @@ class SlackListener
     MANAGER_USER = 3
     TESTER_USER  = 6
 
-    # Slack stops showing attachment text after about 8,100 characters, without marking the cut.
+    # Slack stops showing attachment text after about 8,100 characters, counted after escaping, without marking the cut.
     COMMENT_BODY_LIMIT = 7_500
 
     PROGRESS_EVENT_TASK_CLOSED             = 'task_closed'
@@ -613,7 +613,14 @@ private
         end
 
 
-        comment_mentions = redmine_mentions.map(&:id)
+        body = comment
+        body_mentions = redmine_mentions
+        if escape(notes).length > COMMENT_BODY_LIMIT
+            body, body_mentions = RedmineSlack::MessageTemplate.tokenize(comment_excerpt(notes))
+            body += ["\n\n<#{object_url issue}#change-#{journal.id}|Full comment in Redmine →>"]
+        end
+
+        comment_mentions = body_mentions.map(&:id)
         mention = []
 
         if (!issue.assigned_to.nil? && issue.assigned_to.id != journal.user.id)             
@@ -638,20 +645,19 @@ private
 
         msg = [msg, "\n\n"] + mention + ["#{escape journal.user.to_s} commented:"]
 
-        body = comment
-        if notes.length > COMMENT_BODY_LIMIT
-            body, _ = RedmineSlack::MessageTemplate.tokenize(comment_excerpt(notes))
-            body += ["\n\n<#{object_url issue}#change-#{journal.id}|Full comment in Redmine →>"]
-        end
-
         return msg, channel, image_ids, body
     end
 
     def comment_excerpt(notes)
-        head = notes[0, COMMENT_BODY_LIMIT]
-        cut = ["\n\n", "\n", " "].map { |separator| head.rindex(separator) }.find { |index| index && index > COMMENT_BODY_LIMIT / 2 }
-        excerpt = head[0, cut || COMMENT_BODY_LIMIT].rstrip
-        excerpt += "\n```" if excerpt.scan(/^\s*```/).length.odd?
+        escaped = 0
+        head = notes.each_char.take_while { |char| (escaped += escape(char).length) <= COMMENT_BODY_LIMIT }.join
+        escaped_head_length = escape(head).length
+        cut = ["\n\n", "\n", " "].map { |separator| head.rindex(separator) }.find { |index| index && escape(head[0, index]).length > escaped_head_length / 2 }
+        excerpt = head[0, cut || head.length].rstrip
+        if cut.nil? && notes[excerpt.length].to_s.match?(/[a-zA-Z0-9_.-]/)
+            excerpt = excerpt.sub(/(?<!\w)@[a-zA-Z0-9][a-zA-Z0-9_.-]*\z/, '')
+        end
+        excerpt += "\n```" if excerpt.scan('```').length.odd?
         excerpt
     end
 
