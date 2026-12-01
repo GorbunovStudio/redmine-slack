@@ -11,4 +11,4 @@
 ## 3. Verification
 
 - [x] 3.1 Update the smoke suite and README; run the suite on a scratch database copy
-- [ ] 3.2 Confirm in Slack that a mention inside the body attachment notifies the person
+- [x] 3.2 Confirm in Slack that a mention inside the body attachment notifies the person
