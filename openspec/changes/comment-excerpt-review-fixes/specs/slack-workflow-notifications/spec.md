@@ -18,6 +18,10 @@ A comment notification SHALL carry the issue link, automatic mentions and "comme
 - **THEN** the header mentions them as it does for a comment that does not mention them
 - **AND** support-channel routing still considers every mention in the full note
 
+#### Scenario: Cut without a boundary inside a mention
+- **WHEN** no paragraph, line or word boundary lies in the second half and the character limit falls inside an `@login` mention
+- **THEN** the cut moves to before that mention, so no partial login is mentioned
+
 #### Scenario: Note empty after image markup removal
 - **WHEN** an image-only note leaves no text for Slack
 - **THEN** the notification has no body attachment

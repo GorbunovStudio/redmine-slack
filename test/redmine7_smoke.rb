@@ -1716,6 +1716,10 @@ class SlackWorkflowBehaviorSmokeTest < SlackWorkflowSmokeTest
     journal.notes = '&' * 1_000 + "\n\n" + 'x' * 3_000
     _header, _channel, _ids, body = @listener.send(:prepare_comment_message, @issue, journal, '#fixture-main')
     assert_equal '&amp;' * 1_000, body.grep(String).join.split("\n\n<", 2).first, 'the boundary in the escaped second half is used'
+    @executor.update_columns(login: 'fixture.mention-user')
+    journal.notes = '&' * 1_499 + '@fixture.mention-user'
+    _header, _channel, _ids, body = @listener.send(:prepare_comment_message, @issue, journal, '#fixture-main')
+    assert_equal '&amp;' * 1_499, body.grep(String).join.split("\n\n<", 2).first, 'a hard cut never leaves part of a login'
   end
 
   def test_long_comment_keeps_notifications_and_closes_inline_fences

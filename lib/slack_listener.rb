@@ -654,6 +654,9 @@ private
         escaped_head_length = escape(head).length
         cut = ["\n\n", "\n", " "].map { |separator| head.rindex(separator) }.find { |index| index && escape(head[0, index]).length > escaped_head_length / 2 }
         excerpt = head[0, cut || head.length].rstrip
+        if cut.nil? && notes[excerpt.length].to_s.match?(/[a-zA-Z0-9_.-]/)
+            excerpt = excerpt.sub(/(?<!\w)@[a-zA-Z0-9][a-zA-Z0-9_.-]*\z/, '')
+        end
         excerpt += "\n```" if excerpt.scan('```').length.odd?
         excerpt
     end
