@@ -321,13 +321,11 @@ class SlackWorkflowSmokeTest < ActionController::TestCase
     @listener = SlackListener.new
     @messages = []
     messages = @messages
-    @listener.define_singleton_method(:speak) do |message, channel, attachments = [], icon = nil, image_ids = []|
-      if message.is_a?(Array)
-        resolver = Object.new
-        resolver.define_singleton_method(:member) { |id| User.find_by(id: id)&.rslack_preference&.[](:username) }
-        message = RedmineSlack::MessageTemplate.render(message, resolver)
-      end
-      messages << {text: message, channel: channel, attachments: attachments, icon: icon, image_ids: image_ids}
+    @listener.define_singleton_method(:speak) do |message, channel, attachments = [], icon = nil, image_ids = [], body = nil|
+      resolver = Object.new
+      resolver.define_singleton_method(:member) { |id| User.find_by(id: id)&.rslack_preference&.[](:username) }
+      message = RedmineSlack::MessageTemplate.render(message, resolver) if message.is_a?(Array)
+      messages << {text: message, channel: channel, attachments: attachments, icon: icon, image_ids: image_ids, body: RedmineSlack::MessageTemplate.render(body, resolver)}
     end
     @listener.define_singleton_method(:channel_for_project) { |_project| '#fixture-main' }
     @listener.define_singleton_method(:support_channel_for_project) { |_project| '#fixture-support' }
@@ -778,8 +776,8 @@ class SlackMemberSmokeTest < SlackWorkflowSmokeTest
     journal = @issue.init_journal(@user, "@#{login}")
     executor = @executor
     @listener.define_singleton_method(:get_executor) { |_issue| executor }
-    message, = @listener.send(:prepare_comment_message, @issue, journal, '#fixture-main')
-    assert_equal 1, message.count { |part| part.is_a?(Hash) && part['redmine_user_id'] == @executor.id }
+    message, _channel, _ids, body = @listener.send(:prepare_comment_message, @issue, journal, '#fixture-main')
+    assert_equal 1, (message + body).count { |part| part.is_a?(Hash) && part['redmine_user_id'] == @executor.id }
   end
 end
 
@@ -1665,18 +1663,44 @@ class SlackWorkflowBehaviorSmokeTest < SlackWorkflowSmokeTest
     notes = "Before ![a](added.png) ![b](added.png) ![c](reused.png) ![d](document.pdf) ![e](missing.png) ![f](https://example.invalid/a.png) @#{@executor.login} after"
     journal = @issue.init_journal(@user, notes)
     journal.define_singleton_method(:attachments) { [added, nonimage] }
-    parts, _channel, ids = @listener.send(:prepare_comment_message, @issue, journal, '#fixture-main')
+    _parts, _channel, ids, body = @listener.send(:prepare_comment_message, @issue, journal, '#fixture-main')
     assert_equal [1, 2], ids
     assert_equal notes, journal.notes
-    assert_includes parts.grep(String).join, 'Before'
-    assert_includes parts.grep(String).join, 'after'
-    refute_includes parts.grep(String).join, '!['
-    assert_includes parts, RedmineSlack::MessageTemplate.mention(@executor)
+    assert_includes body.grep(String).join, 'Before'
+    assert_includes body.grep(String).join, 'after'
+    refute_includes body.grep(String).join, '!['
+    assert_includes body, RedmineSlack::MessageTemplate.mention(@executor)
     assert_empty SlackSmokeTransport.requests
     journal.notes = '![a](added.png)'
     parts, _, ids = @listener.send(:prepare_comment_message, @issue, journal, '#fixture-main')
     assert_includes parts.grep(String).join, 'commented:'
     assert_equal [1], ids
+  end
+
+  def test_comment_body_is_separate_from_header
+    journal = @issue.init_journal(@user, 'Fixture body')
+    journal.id = 4321
+    header, _channel, _ids, body = @listener.send(:prepare_comment_message, @issue, journal, '#fixture-main')
+    assert header.grep(String).join.end_with?('commented:')
+    refute_includes header.grep(String).join, 'Fixture body'
+    assert_equal ['Fixture body'], body
+  end
+
+  def test_long_comment_is_cut_between_paragraphs_with_link_to_full_comment
+    paragraph = 'word ' * 299 + 'end'
+    notes = "```\n" + ([paragraph] * 6).join("\n\n") + "\n```"
+    journal = @issue.init_journal(@user, notes)
+    journal.id = 4321
+    _header, _channel, _ids, body = @listener.send(:prepare_comment_message, @issue, journal, '#fixture-main')
+    text = body.grep(String).join
+    excerpt, link = text.split("\n\n<", 2)
+    assert_operator excerpt.length, :<=, SlackListener::COMMENT_BODY_LIMIT + 4
+    assert notes.start_with?(excerpt.delete_suffix("\n```")), 'excerpt must be a prefix cut at a paragraph boundary'
+    assert excerpt.end_with?("end\n```"), 'an open code fence is closed after the cut'
+    assert_match %r{\A[^|]+/issues/#{@issue.id}#change-4321\|Full comment in Redmine →>\z}, link
+    journal.notes = paragraph
+    _header, _channel, _ids, body = @listener.send(:prepare_comment_message, @issue, journal, '#fixture-main')
+    refute_includes body.grep(String).join, 'Full comment in Redmine'
   end
 
   def test_journal_attachment_additions_exclude_removals
@@ -1744,15 +1768,15 @@ class SlackWorkflowBehaviorSmokeTest < SlackWorkflowSmokeTest
   def test_public_mentions_private_notes_and_silent_updates
     journal = @issue.init_journal(@user, "Fixture @#{@executor.login}")
     @listener.prepare_issue_update(issue: @issue, journal: journal)
-    message, channel = @listener.send(:prepare_comment_message, @issue, journal, '#fixture-main')
-    assert_includes message, RedmineSlack::MessageTemplate.mention(@executor)
+    _message, channel, _ids, body = @listener.send(:prepare_comment_message, @issue, journal, '#fixture-main')
+    assert_includes body, RedmineSlack::MessageTemplate.mention(@executor)
     assert_equal '#fixture-main', channel
     journal.notes = 'Private fixture secret'
     journal.private_notes = true
     message, = @listener.send(:prepare_comment_message, @issue, journal, '#fixture-main')
     assert_equal '', message
     @listener.notify_issue_update(issue: @issue, journal: journal)
-    refute @messages.any? { |payload| payload[:text].include?('Private fixture secret') }
+    refute @messages.any? { |payload| payload[:text].include?('Private fixture secret') || payload[:body].include?('Private fixture secret') }
   end
 
   def test_return_alert_and_reviewer_direct_message
@@ -2764,19 +2788,21 @@ class SlackDeliverySmokeTest < SlackWorkflowSmokeTest
       fixtures = {1 => image.new('fixture.png', file.path, true), 2 => image.new('missing.png', file.path + '.missing', true), 3 => image.new('document.pdf', file.path, false)}
       with_image_fixtures(fixtures) do
         envelope = {'destination' => {'kind' => 'channel', 'id' => 'CFIXTURE1'}, 'text_parts' => ['<https://issue.invalid|Issue>\n>>>\n<@U123>'], 'username' => 'fixture-bot', 'icon_emoji' => ':event:', 'image_attachment_ids' => [1, 2, 3, 4]}
-        SlackSmokeTransport.responses = [[200, '{"ok":true,"upload_url":"https://upload.example.invalid/synthetic","file_id":"F1"}', {}], [200, 'OK', {}], [200, '{"ok":true}', {}]]
+        SlackSmokeTransport.responses = [[200, '{"ok":true,"upload_url":"https://upload.example.invalid/synthetic","file_id":"F1"}', {}], [200, 'OK', {}], [200, '{"ok":true,"ts":"1700000000.000100"}', {}], [200, '{"ok":true}', {}]]
         RedmineSlack::DeliveryJob.perform_now(envelope)
         requests = SlackSmokeTransport.requests
-        assert_equal 3, requests.length
+        assert_equal 4, requests.length
         assert_equal({filename: 'fixture.png', length: 5}, requests[0][:body])
         assert_equal "\x00\xFFabc".b, requests[1][:body]
-        payload = JSON.parse(requests[2][:body])
+        assert requests[2][:url].end_with?('/chat.postMessage')
+        assert_equal envelope['text_parts'].first, JSON.parse(requests[2][:body])['text']
+        payload = JSON.parse(requests[3][:body])
         assert_equal [{'id' => 'F1'}], payload['files']
-        assert_equal envelope['text_parts'].first, payload['initial_comment']
+        assert_equal '1700000000.000100', payload['thread_ts']
         assert_equal 'CFIXTURE1', payload['channel_id']
         assert_equal 'fixture-bot', payload['username']
         assert_equal ':event:', payload['icon_emoji']
-        %w[unfurl_links unfurl_media attachments link_names blocks].each { |key| refute payload.key?(key) }
+        %w[initial_comment unfurl_links unfurl_media attachments link_names blocks].each { |key| refute payload.key?(key) }
         SlackSmokeTransport.requests.clear
         SlackSmokeTransport.responses = nil
         envelope['image_attachment_ids'] = [2, 3, 4]
@@ -2819,22 +2845,23 @@ class SlackDeliverySmokeTest < SlackWorkflowSmokeTest
         SlackSmokeTransport.responses = [
           [200, '{"ok":true,"upload_url":"https://upload.example.invalid/synthetic","file_id":"F1"}', {}], [200, 'OK', {}],
           [200, '{"ok":true,"upload_url":"https://upload.example.invalid/synthetic","file_id":"F2"}', {}], [200, 'OK', {}],
-          [200, '{"ok":true,"files":[]}', {}]
+          [200, '{"ok":true,"ts":"1700000000.000100"}', {}], [200, '{"ok":true,"files":[]}', {}]
         ]
         RedmineSlack::DeliveryJob.perform_now(envelope)
-        assert_equal 5, SlackSmokeTransport.requests.length
+        assert_equal 6, SlackSmokeTransport.requests.length
+        assert_equal 1, SlackSmokeTransport.requests.count { |request| request[:url].end_with?('/chat.postMessage') }
+        assert_equal "<https://issue.invalid|Issue>\n>>>\n<@UFIXTURE01>", JSON.parse(SlackSmokeTransport.requests[4][:body])['text']
         payload = JSON.parse(SlackSmokeTransport.requests.last[:body])
         assert_equal [{'id' => 'F1'}, {'id' => 'F2'}], payload['files']
-        assert_equal "<https://issue.invalid|Issue>\n>>>\n<@UFIXTURE01>", payload['initial_comment']
+        assert_equal '1700000000.000100', payload['thread_ts']
         assert_equal 'https://example.invalid/icon', payload['icon_url']
-        refute SlackSmokeTransport.requests.any? { |request| request[:url].end_with?('/chat.postMessage') }
       end
     end
   ensure
     SlackSmokeTransport.responses = nil
   end
 
-  def test_upload_retry_restarts_after_partial_progress_without_text_substitute
+  def test_upload_failure_before_the_message_posts_nothing_and_retries_from_the_start
     image = Struct.new(:filename, :diskfile, :image?)
     Tempfile.create('slack-image') do |file|
       file.write('bytes')
@@ -2843,17 +2870,19 @@ class SlackDeliverySmokeTest < SlackWorkflowSmokeTest
         envelope = {'destination' => {'kind' => 'channel', 'id' => 'CFIXTURE1'}, 'text_parts' => ['fixture'], 'image_attachment_ids' => [1, 2]}
         acquisition = [200, '{"ok":true,"upload_url":"https://upload.example.invalid/synthetic","file_id":"F1"}', {}]
         raw = [200, 'OK', {}]
+        posted = [200, '{"ok":true,"ts":"1700000000.000100"}', {}]
         SlackSmokeTransport.responses = [acquisition, raw, [429, '{}', {'Retry-After' => '7'}]]
         RedmineSlack::DeliveryJob.perform_now(envelope)
         queued = ActiveJob::Base.queue_adapter.enqueued_jobs.last
         assert_in_delta Time.now.to_f + 7, queued[:at], 2
         assert_equal envelope, ActiveJob::Arguments.deserialize(queued[:args]).first
+        refute SlackSmokeTransport.requests.any? { |r| r[:url].end_with?('/chat.postMessage') }
         SlackSmokeTransport.requests.clear
-        SlackSmokeTransport.responses = [acquisition, raw, acquisition, raw, [200, '{"ok":true}', {}]]
+        SlackSmokeTransport.responses = [acquisition, raw, acquisition, raw, posted, [200, '{"ok":true}', {}]]
         ActiveJob::Base.execute(queued)
         assert_equal 2, SlackSmokeTransport.requests.count { |r| r[:url].end_with?('/files.getUploadURLExternal') }
         assert_equal 2, SlackSmokeTransport.requests.count { |r| r[:url] == 'https://upload.example.invalid/synthetic' }
-        refute SlackSmokeTransport.requests.any? { |r| r[:url].end_with?('/chat.postMessage') }
+        assert_equal 1, SlackSmokeTransport.requests.count { |r| r[:url].end_with?('/chat.postMessage') }
         ActiveJob::Base.queue_adapter.enqueued_jobs.clear
         SlackSmokeTransport.requests.clear
         SlackSmokeTransport.responses = [[200, '{"ok":false,"error":"invalid_auth"}', {}]]
@@ -2861,14 +2890,26 @@ class SlackDeliverySmokeTest < SlackWorkflowSmokeTest
         assert_empty ActiveJob::Base.queue_adapter.enqueued_jobs
         refute SlackSmokeTransport.requests.any? { |r| r[:url].end_with?('/chat.postMessage') }
         SlackSmokeTransport.requests.clear
-        SlackSmokeTransport.responses = [acquisition, raw, acquisition, raw, [503, '{}', {}]]
+        SlackSmokeTransport.responses = [acquisition, raw, acquisition, raw, posted, [503, '{}', {}]]
         RedmineSlack::DeliveryJob.perform_now(envelope)
         assert_equal 1, ActiveJob::Base.queue_adapter.enqueued_jobs.length
-        refute SlackSmokeTransport.requests.any? { |r| r[:url].end_with?('/chat.postMessage') }
       end
     end
   ensure
     SlackSmokeTransport.responses = nil
+  end
+
+  def test_comment_body_is_delivered_as_collapsible_attachment
+    @executor.rslack_preference[:username] = 'UFIXTURE01'
+    envelope = {'destination' => {'kind' => 'channel', 'id' => 'CFIXTURE1'}, 'text_parts' => ['<https://issue.invalid|Issue>', "\n\nFixture commented:"],
+      'body_parts' => ['Body for ', RedmineSlack::MessageTemplate.mention(@executor)]}
+    RedmineSlack::DeliveryJob.perform_now(envelope)
+    payload = JSON.parse(SlackSmokeTransport.requests.last[:body])
+    assert_equal "<https://issue.invalid|Issue>\n\nFixture commented:", payload['text']
+    assert_equal [{'text' => 'Body for <@UFIXTURE01>', 'mrkdwn_in' => ['text']}], payload['attachments']
+    SlackSmokeTransport.requests.clear
+    RedmineSlack::DeliveryJob.perform_now(envelope.merge('body_parts' => ['']))
+    refute JSON.parse(SlackSmokeTransport.requests.last[:body]).key?('attachments')
   end
 
   def test_comment_producer_queues_only_image_ids_and_preserves_original_note
@@ -2887,7 +2928,7 @@ class SlackDeliverySmokeTest < SlackWorkflowSmokeTest
     assert envelope
     assert_equal [123456], envelope['image_attachment_ids']
     assert_equal 'Before ![fixture](fixture.png) after', journal.notes
-    assert_includes envelope['text_parts'].grep(String).join, 'Before  after'
+    assert_includes envelope['body_parts'].grep(String).join, 'Before  after'
     refute_includes envelope.to_json, 'fixture.png'
     refute_includes envelope.to_json, 'fixture-token'
     assert_equal ['image_attachment_ids'], envelope.keys.grep(/image|upload/)
@@ -2976,11 +3017,13 @@ class SlackDeliverySmokeTest < SlackWorkflowSmokeTest
     executor = @executor
     @producer.define_singleton_method(:get_executor) { |_issue| executor }
     journal = @issue.init_journal(@user, "<!channel> <@U012AB3CD> a < b & c @#{@executor.login}")
-    parts, = @producer.send(:prepare_comment_message, @issue, journal, 'CFIXTURE1')
-    @producer.speak(parts, 'CFIXTURE1')
+    parts, _channel, _ids, body = @producer.send(:prepare_comment_message, @issue, journal, 'CFIXTURE1')
+    @producer.speak(parts, 'CFIXTURE1', [], nil, [], body)
     envelope = ActiveJob::Arguments.deserialize(ActiveJob::Base.queue_adapter.enqueued_jobs.last[:args]).first
     RedmineSlack::DeliveryJob.perform_now(envelope)
-    text = JSON.parse(SlackSmokeTransport.requests.last[:body])['text']
+    attachment = JSON.parse(SlackSmokeTransport.requests.last[:body])['attachments'].last
+    assert_equal ['text'], attachment['mrkdwn_in']
+    text = attachment['text']
     assert_includes text, '&lt;!channel&gt;'
     assert_includes text, '&lt;@U012AB3CD&gt;'
     assert_includes text, 'a &lt; b &amp; c'

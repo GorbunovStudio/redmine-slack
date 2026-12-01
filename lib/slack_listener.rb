@@ -25,6 +25,9 @@ class SlackListener
     MANAGER_USER = 3
     TESTER_USER  = 6
 
+    # Slack stops showing attachment text after about 8,100 characters, without marking the cut.
+    COMMENT_BODY_LIMIT = 7_500
+
     PROGRESS_EVENT_TASK_CLOSED             = 'task_closed'
     PROGRESS_EVENT_STORY_CLAIMED           = 'story_claimed'
     PROGRESS_EVENT_STORY_READY_FOR_REVIEW  = 'story_ready_for_reivew'
@@ -163,9 +166,9 @@ class SlackListener
         end
 
 
-        msg, channel, image_ids = prepare_comment_message(issue, journal, channel)
+        msg, channel, image_ids, body = prepare_comment_message(issue, journal, channel)
         if msg != ""
-            speak msg, channel, [], nil, image_ids
+            speak msg, channel, [], nil, image_ids, body
         end
         
         msg, attachment = prepare_priority_change_message(issue, journal)
@@ -225,7 +228,7 @@ class SlackListener
         speak msg, channel, [attachment]
     end
 
-    def speak(msg, channel, attachments=[], icon_emoji=nil, image_attachment_ids=[])
+    def speak(msg, channel, attachments=[], icon_emoji=nil, image_attachment_ids=[], body_parts=nil)
         return unless delivery_enabled?
         settings = slack_settings
         return if settings[:bot_token].blank? || channel.blank?
@@ -239,6 +242,7 @@ class SlackListener
         envelope['username'] = settings[:username] if settings[:username]
         envelope['attachments'] = attachments if !attachments.blank?
         envelope['image_attachment_ids'] = image_attachment_ids if image_attachment_ids.present?
+        envelope['body_parts'] = body_parts if body_parts.present?
         icon = settings[:icon]
         if icon.present?
             if icon.start_with? ':'
@@ -632,9 +636,23 @@ private
             msg = "<#{object_url issue}|#{escape issue}>"
         end       
 
-        msg = [msg, "\n\n"] + mention + ["#{escape journal.user.to_s} commented:", "\n>>>\n"] + comment
+        msg = [msg, "\n\n"] + mention + ["#{escape journal.user.to_s} commented:"]
 
-        return msg, channel, image_ids
+        body = comment
+        if notes.length > COMMENT_BODY_LIMIT
+            body, _ = RedmineSlack::MessageTemplate.tokenize(comment_excerpt(notes))
+            body += ["\n\n<#{object_url issue}#change-#{journal.id}|Full comment in Redmine →>"]
+        end
+
+        return msg, channel, image_ids, body
+    end
+
+    def comment_excerpt(notes)
+        head = notes[0, COMMENT_BODY_LIMIT]
+        cut = ["\n\n", "\n", " "].map { |separator| head.rindex(separator) }.find { |index| index && index > COMMENT_BODY_LIMIT / 2 }
+        excerpt = head[0, cut || COMMENT_BODY_LIMIT].rstrip
+        excerpt += "\n```" if excerpt.scan(/^\s*```/).length.odd?
+        excerpt
     end
 
     def prepare_details_change_message(issue, journal, msg="")
