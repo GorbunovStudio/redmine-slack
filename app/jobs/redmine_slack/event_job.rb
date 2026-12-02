@@ -38,8 +38,9 @@ module RedmineSlack
       target = resolver.for_event(event)
       ::RedmineSlack::CommentImporter.new(client, import_user).create(event, target) if target
 
-      payload = ::RedmineSlack::IssuePreview.new(settings, import_user).payload(event['channel'], message.preview_references, event['thread_ts'])
-      client.post_message(payload) if payload
+      ::RedmineSlack::IssuePreview.new(settings, import_user).payloads(event['channel'], message.preview_references, event['thread_ts']).each do |payload|
+        client.post_message(payload)
+      end
     end
   end
 end

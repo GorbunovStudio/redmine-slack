@@ -1225,19 +1225,19 @@ class SlackEventJobSmokeTest < SlackWorkflowSmokeTest
     assert_equal 1, SlackSmokeTransport.requests.count { |request| request[:url].end_with?('/chat.postMessage') }
   end
 
-  def test_combined_preview_excludes_markers_missing_and_invisible_issues
+  def test_separate_previews_exclude_markers_missing_and_invisible_issues
     other = Issue.where.not(id: @issue.id).first!
     RedmineSlack::EventJob.perform_now(@event.merge('channel_type' => 'im', 'text' => "##{@issue.id} ##{other.id} ##{@issue.id} #999999999"))
-    payload = JSON.parse(SlackSmokeTransport.requests.last[:body])
-    assert_equal 2, payload['attachments'].size
-    assert_includes payload['attachments'][0]['text'], "/issues/#{@issue.id}"
-    assert_includes payload['attachments'][1]['text'], "/issues/#{other.id}"
+    payloads = SlackSmokeTransport.requests.select { |r| r[:url].end_with?('/chat.postMessage') }.map { |r| JSON.parse(r[:body]) }
+    assert_equal [1, 1], payloads.map { |payload| payload['attachments'].size }
+    assert_includes payloads[0]['attachments'][0]['text'], "/issues/#{@issue.id}"
+    assert_includes payloads[1]['attachments'][0]['text'], "/issues/#{other.id}"
     SlackSmokeTransport.requests.clear
     @user.rslack_preference[:username] = 'ULINKED01'
     RedmineSlack::EventJob.perform_now(@event.merge('ts' => '123.456', 'user' => 'ULINKED01', 'text' => "##{@issue.id}+= ##{other.id}"))
-    payload = JSON.parse(SlackSmokeTransport.requests.find { |r| r[:url].end_with?('/chat.postMessage') }[:body])
-    assert_equal 1, payload['attachments'].size
-    assert_includes payload['attachments'][0]['text'], "/issues/#{other.id}"
+    payloads = SlackSmokeTransport.requests.select { |r| r[:url].end_with?('/chat.postMessage') }.map { |r| JSON.parse(r[:body]) }
+    assert_equal 1, payloads.size
+    assert_includes payloads[0]['attachments'][0]['text'], "/issues/#{other.id}"
     outsider = User.create!(login: 'slack_preview_outsider', firstname: 'Slack', lastname: 'Outsider', mail: 'slack-preview@example.invalid', password: 'FixturePassword_104!', password_confirmation: 'FixturePassword_104!')
     @issue.project.update_column(:is_public, false)
     refute @issue.reload.visible?(outsider)

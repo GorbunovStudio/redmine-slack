@@ -25,8 +25,9 @@ module RedmineSlack
         client.remove_reaction(channel, root_message_ts)
       else
         client.add_reaction(channel, root_message_ts)
-        payload = ::RedmineSlack::IssuePreview.new(settings, import_user).payload(channel, [issue_id], root_message_ts)
-        client.post_message(payload) if payload
+        ::RedmineSlack::IssuePreview.new(settings, import_user).payloads(channel, [issue_id], root_message_ts).each do |payload|
+          client.post_message(payload)
+        end
       end
     end
   end
